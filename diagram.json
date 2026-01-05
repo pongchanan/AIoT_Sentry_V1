@@ -1,21 +1,12 @@
 {
   "version": 1,
-  "author": "AIoT Architect",
+  "author": "Oplor",
   "editor": "wokwi",
   "parts": [
-    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
-    { "type": "wokwi-mpu6050", "id": "imu", "top": -50, "left": 150, "attrs": {} },
-    { "type": "wokwi-led", "id": "led-red", "top": 80, "left": 150, "attrs": { "color": "red" } }
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} }
   ],
   "connections": [
     [ "esp:TX", "$serialMonitor:RX", "", [] ],
-    [ "esp:RX", "$serialMonitor:TX", "", [] ],
-    [ "esp:21", "imu:SDA", "green", [ "v0" ] ],
-    [ "esp:22", "imu:SCL", "yellow", [ "v0" ] ],
-    [ "esp:GND.1", "imu:GND", "black", [ "v0" ] ],
-    [ "esp:3V3", "imu:VCC", "red", [ "v0" ] ],
-    [ "esp:25", "led-red:A", "red", [ "v0" ] ],
-    [ "esp:GND.1", "led-red:C", "black", [ "v0" ] ]
-  ],
-  "dependencies": {}
+    [ "esp:RX", "$serialMonitor:TX", "", [] ]
+  ]
 }

@@ -6,13 +6,16 @@
 #include "freertos/queue.h"
 
 // ==========================================
-// CONFIGURATION (แก้ไขตรงนี้)
+// CONFIGURATION
 // ==========================================
-const char* ssid = "YOUR_WIFI_SSID";          // ชื่อ WiFi
-const char* password = "YOUR_WIFI_PASSWORD";  // รหัส WiFi
-const char* mqtt_server = "192.168.1.XX";     // IP ของ Proxmox / MQTT Broker
+// ถ้าจำลองใน Wokwi ต้องใช้ชื่อนี้เท่านั้น
+const char* ssid = "Wokwi-GUEST";           
+const char* password = "";                  
+
+// IP Proxmox ของคุณ
+const char* mqtt_server = "100.126.194.61"; 
 const int mqtt_port = 1883;
-const char* mqtt_topic = "sentry/detection";  // Topic ที่จะส่งข้อมูลไป
+const char* mqtt_topic = "sentry/detection";
 
 // --- ส่วนของ Model AI (Uncomment เมื่อมีไฟล์ model.h) ---
 // #include "model.h"
@@ -22,11 +25,8 @@ const char* mqtt_topic = "sentry/detection";  // Topic ที่จะส่ง�
 // ==========================================
 WiFiClient espClient;
 PubSubClient client(espClient);
-
-// สร้างท่อสำหรับส่งข้อมูลระหว่าง Core
 QueueHandle_t inferenceQueue;
 
-// โครงสร้างข้อมูลที่จะส่งใน Queue
 struct InferenceResult {
     float confidence;
     int class_id;
@@ -34,144 +34,107 @@ struct InferenceResult {
 };
 
 // ==========================================
-// HELPER FUNCTIONS (Network)
+// HELPER FUNCTIONS
 // ==========================================
 void setup_wifi() {
     delay(10);
-    Serial.println();
-    Serial.print("Connecting to ");
-    Serial.println(ssid);
+    Serial.printf("\n[Core %d] Connecting to %s", xPortGetCoreID(), ssid);
 
+    WiFi.mode(WIFI_STA); // สำคัญสำหรับ Wokwi
     WiFi.begin(ssid, password);
 
+    // รอการเชื่อมต่อ (ถ้าใน Sim จะต่อติดเร็วมาก)
     while (WiFi.status() != WL_CONNECTED) {
         delay(500);
         Serial.print(".");
     }
 
-    Serial.println("");
-    Serial.println("WiFi connected");
+    Serial.println("\nWiFi connected");
     Serial.print("IP address: ");
     Serial.println(WiFi.localIP());
 }
 
 void reconnect() {
-    // Loop จนกว่าจะต่อ MQTT ได้
-    while (!client.connected()) {
+    // ถ้าต่อ MQTT ไม่ติด (เช่น IP ผิด หรือ Sim ออกเน็ตจริงไม่ได้) ให้ลองแค่ครั้งเดียวแล้วข้ามไปก่อน
+    // เพื่อไม่ให้ระบบค้างใน Simulation
+    if (!client.connected()) {
         Serial.print("Attempting MQTT connection...");
-        // สร้าง Client ID แบบสุ่ม (หรือ fix ชื่อก็ได้)
-        String clientId = "ESP32SentryClient-";
-        clientId += String(random(0xffff), HEX);
+        String clientId = "ESP32Sentry-" + String(random(0xffff), HEX);
         
         if (client.connect(clientId.c_str())) {
             Serial.println("connected");
-            // ถ้าอยาก Subscribe topic อะไรให้ใส่ตรงนี้
-            // client.subscribe("sentry/command"); 
         } else {
             Serial.print("failed, rc=");
             Serial.print(client.state());
-            Serial.println(" try again in 5 seconds");
-            // รอ 5 วิแล้วลองใหม่ (ใช้ vTaskDelay เพื่อไม่ให้ Block Task อื่นถาวร)
-            vTaskDelay(5000 / portTICK_PERIOD_MS);
+            Serial.println(" (Sim: Skipping to avoid blocking)");
         }
     }
 }
 
 // ==========================================
 // TASK 1: Networking (Core 0)
-// หน้าที่: จัดการ WiFi/MQTT และส่งข้อมูลออก
 // ==========================================
 void TaskNetwork(void *pvParameters) {
-    Serial.print("Network Task running on Core: ");
-    Serial.println(xPortGetCoreID());
+    Serial.printf("Network Task running on Core: %d\n", xPortGetCoreID());
 
-    // 1. Setup Network
     setup_wifi();
     client.setServer(mqtt_server, mqtt_port);
 
     InferenceResult receivedData;
 
-    for (;;) { // Infinite Loop
-        // เช็ค WiFi
-        if (WiFi.status() != WL_CONNECTED) {
-            setup_wifi();
-        }
+    for (;;) { 
+        if (WiFi.status() != WL_CONNECTED) setup_wifi();
+        
+        // พยายามต่อ MQTT (ใน Sim อาจจะต่อไม่ได้ถ้า IP เป็น Private Network แต่ Code จะไม่ค้าง)
+        if (!client.connected()) reconnect();
+        client.loop();
 
-        // เช็ค MQTT
-        if (!client.connected()) {
-            reconnect();
-        }
-        client.loop(); // รักษา Connection MQTT
-
-        // 2. รอรับข้อมูลจาก Queue (รอได้สูงสุด 10 tick)
+        // รอรับข้อมูลจาก Queue
         if (xQueueReceive(inferenceQueue, &receivedData, (TickType_t) 10) == pdPASS) {
-            
-            // Log ดูใน Serial Monitor
-            Serial.printf("[Core 0] Received from Queue: Class %d, Conf: %.2f\n", 
+            Serial.printf("[Core 0] >> Received: Class %d (Conf: %.2f)\n", 
                           receivedData.class_id, receivedData.confidence);
 
-            // 3. กรองค่าความมั่นใจ (Threshold)
             if (receivedData.confidence > 0.75) { 
-                Serial.println(">> Action: Sending MQTT...");
-                
-                // สร้าง JSON payload
                 char msg[100];
-                sprintf(msg, "{\"id\": \"sentry_01\", \"class\": %d, \"conf\": %.2f, \"ts\": %lu}", 
-                        receivedData.class_id, receivedData.confidence, receivedData.timestamp);
+                sprintf(msg, "{\"id\":\"sentry_01\", \"class\":%d, \"conf\":%.2f}", 
+                        receivedData.class_id, receivedData.confidence);
                 
-                // ส่งข้อมูลจริง!
-                if (client.publish(mqtt_topic, msg)) {
-                    Serial.println(">> MQTT Sent Successfully");
+                // ลองส่ง (ถ้าต่อไม่ได้ก็แค่ fail เงียบๆ)
+                if (client.connected()) {
+                    client.publish(mqtt_topic, msg);
+                    Serial.println(">> MQTT Published!");
                 } else {
-                    Serial.println(">> MQTT Send Failed");
+                    Serial.println(">> (Sim Mode) MQTT not connected, but Logic OK");
                 }
             }
         }
-
-        // พัก Task นิดหน่อย (10ms) เพื่อให้ Watchdog ทำงานได้
         vTaskDelay(10 / portTICK_PERIOD_MS); 
     }
 }
 
 // ==========================================
 // TASK 2: AI Inference (Core 1)
-// หน้าที่: รัน AI / อ่าน Sensor (ห้ามมี Delay ยาวๆ)
 // ==========================================
 void TaskAI(void *pvParameters) {
-    Serial.print("AI Task running on Core: ");
-    Serial.println(xPortGetCoreID());
-
-    // --- ส่วน Setup AI (Uncomment เมื่อมีของ) ---
-    // if (!inference.begin()) { Serial.println("Failed to start inference"); }
+    Serial.printf("AI Task running on Core: %d\n", xPortGetCoreID());
 
     for (;;) {
-        unsigned long start_time = millis();
-
-        // ------------------------------------------------
-        // 1. ส่วนนี้คือการจำลองผลลัพธ์ (MOCK DATA)
-        // (เมื่อ Hardware มาถึง ให้ลบส่วนนี้ แล้วใส่ Code อ่าน Sensor จริง)
-        // ------------------------------------------------
-        
-        // สุ่มค่าความมั่นใจ 0.00 - 1.00
+        // จำลองการทำงาน AI
         float mock_confidence = (float)random(50, 100) / 100.0; 
-        int mock_class = (mock_confidence > 0.8) ? 1 : 0; // สมมติว่าถ้ามั่นใจมากคือเจอ (Class 1)
+        int mock_class = (mock_confidence > 0.8) ? 1 : 0;
 
-        // จำลองเวลาประมวลผลของ AI (ปกติใช้เวลาประมาณ 100-300ms)
+        // จำลองเวลาประมวลผล (เช่น 200ms)
         vTaskDelay(200 / portTICK_PERIOD_MS); 
 
-        // ------------------------------------------------
-        // 2. ส่งผลลัพธ์เข้า Queue
-        // ------------------------------------------------
         InferenceResult resultToSend;
         resultToSend.confidence = mock_confidence;
         resultToSend.class_id = mock_class;
         resultToSend.timestamp = millis();
 
-        // ส่งเข้าท่อ (Wait time = 0 คือถ้าท่อเต็มก็ทิ้งเลย ไม่รอ)
+        // ส่งข้อมูลเข้า Queue
         xQueueSend(inferenceQueue, &resultToSend, 0);
-
-        // ควบคุม Sampling Rate (เช่น ตรวจจับทุกๆ 500ms)
-        // vTaskDelayUntil จะแม่นยำกว่า vTaskDelay ธรรมดาแต่นี่ยากไป เอาแบบนี้ก่อน
+        
+        // Sampling rate
         vTaskDelay(100 / portTICK_PERIOD_MS); 
     }
 }
@@ -181,28 +144,15 @@ void TaskAI(void *pvParameters) {
 // ==========================================
 void setup() {
     Serial.begin(115200);
-    
-    // สุ่ม Seed สำหรับ Mock Data
     randomSeed(analogRead(0));
 
-    // 1. สร้าง Queue (เก็บได้ 10 รายการ)
     inferenceQueue = xQueueCreate(10, sizeof(InferenceResult));
-    if (inferenceQueue == NULL) Serial.println("Error creating the queue");
 
-    Serial.println("Starting Dual-Core System...");
-
-    // 2. สร้าง Task AI (Core 1 - High Priority)
-    xTaskCreatePinnedToCore(
-        TaskAI,      "AI_Task",    8192,  NULL,  1,  NULL,  1 
-    );
-
-    // 3. สร้าง Task Network (Core 0 - Low Priority but handles comms)
-    xTaskCreatePinnedToCore(
-        TaskNetwork, "Net_Task",   4096,  NULL,  1,  NULL,  0
-    );
+    // สร้าง Task
+    xTaskCreatePinnedToCore(TaskAI,      "AI_Task",    8192,  NULL,  1,  NULL,  1);
+    xTaskCreatePinnedToCore(TaskNetwork, "Net_Task",   4096,  NULL,  1,  NULL,  0);
 }
 
 void loop() {
-    // ลบ Loop Task ทิ้งไปเลย เพราะเราใช้ FreeRTOS Tasks แล้ว
     vTaskDelete(NULL); 
 }

@@ -1,5 +1,52 @@
-.pio
-.vscode/.browse.c_cpp.db*
-.vscode/c_cpp_properties.json
-.vscode/launch.json
-.vscode/ipch
+
+# General: PlatformIO build folders and environment
+.pio/
+.pioenvs/
+
+# Editor settings
+.vscode/
+.idea/
+
+# macOS/Windows
+.DS_Store
+Thumbs.db
+
+# Python artifacts (for data_gen scripts)
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.venv/
+env/
+
+# Build outputs / binaries
+build/
+bin/
+*.elf
+*.hex
+*.bin
+*.dfu
+*.zip
+
+# Logs, temp and swap files
+*.log
+*.tmp
+*.swp
+
+# Secrets and environment files
+secrets.*
+secrets.h
+.env
+.env.local
+
+# Coverage and test artifacts
+.coverage
+coverage/
+.test_env/
+
+# Wokwi local files
+wokwi.*
+
+# Misc caches
+*.cache
+*.egg-info
